@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LED Digital Clock</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #000;
+    cursor: none;
+  }
+  body {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    font-family: 'Courier New', monospace;
+    user-select: none;
+  }
+  #clockCanvas {
+    display: block;
+  }
+  #dateText {
+    position: absolute;
+    bottom: 12%;
+    letter-spacing: 0.1em;
+    transition: color 0.5s ease, opacity 0.3s ease;
+  }
+  #themeHint {
+    position: absolute;
+    top: 30px;
+    font-size: 14px;
+    opacity: 0;
+    transition: opacity 0.5s ease;
+    letter-spacing: 0.2em;
+  }
+  #themeHint.show {
+    opacity: 0.4;
+  }
+</style>
+</head>
+<body>
+  <canvas id="clockCanvas"></canvas>
+  <div id="dateText"></div>
+  <div id="themeHint">THEME</div>
+
+<script>
+(function() {
+  const canvas = document.getElementById('clockCanvas');
+  const ctx = canvas.getContext('2d');
+  const dateText = document.getElementById('dateText');
+  const themeHint = document.getElementById('themeHint');
+
+  const themes = [
+    {
+      name: 'green',
+      color: '#00ff88',
+      glow: 'rgba(0, 255, 136, 0.6)',
+      bg: '#000'
+    },
+    {
+      name: 'orange',
+      color: '#ff8c00',
+      glow: 'rgba(255, 140, 0, 0.6)',
+      bg: '#0a0500'
+    },
+    {
+      name: 'white',
+      color: '#ffffff',
+      glow: 'rgba(255, 255, 255, 0.4)',
+      bg: '#000'
+    }
+  ];
+
+  let currentTheme = 0;
+  let digitWidth, digitHeight, segmentLength, segmentWidth, gap, colonSize;
+  let displayTime = { h1: 0, h2: 0, m1: 0, m2: 0, s1: 0, s2: 0 };
+  let animatingDigits = {};
+  let lastTime = '';
+  let lastFrameTime = 0;
+  let resizeTimer = null;
+
+  const digitCache = [];
+  const colonCache = { on: null, off: null };
+
+  const segmentsDef = {
+    0: [1, 1, 1, 1, 1, 1, 0],
+    1: [0, 1, 1, 0, 0, 0, 0],
+    2: [1, 1, 0, 1, 1, 0, 1],
+    3: [1, 1, 1, 1, 0, 0, 1],
+    4: [0, 1, 1, 0, 0, 1, 1],
+    5: [1, 0, 1, 1, 0, 1, 1],
+    6: [1, 0, 1, 1, 1, 1, 1],
+    7: [1, 1, 1, 0, 0, 0, 0],
+    8: [1, 1, 1, 1, 1, 1, 1],
+    9: [1, 1, 1, 1, 0, 1, 1]
+  };
+
+  function getDigitSegments(d) {
+    return segmentsDef[d] || [0, 0, 0, 0, 0, 0, 0];
+  }
+
+  function createOffscreenCanvas(w, h) {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    return c;
+  }
+
+  function drawSegmentToContext(cctx, x, y, type, alpha, theme) {
+    const color = theme.color;
+    const sw = segmentWidth;
+    const sl = segmentLength;
+
+    cctx.save();
+    cctx.globalAlpha = alpha;
+    cctx.fillStyle = color;
+    cctx.shadowColor = theme.glow;
+    cctx.shadowBlur = 15 * alpha;
+
+    let points = [];
+    const r = sw / 2;
+
+    switch (type) {
+      case 0:
+        points = [
+          [x + r, y],
+          [x + sl - r, y],
+          [x + sl, y + r],
+          [x + sl - r, y + sw],
+          [x + r, y + sw],
+          [x, y + r]
+        ];
+        break;
+      case 1:
+        points = [
+          [x + sl - sw, y + r],
+          [x + sl, y + r],
+          [x + sl, y + sl - r],
+          [x + sl - sw, y + sl - r],
+          [x + sl - sw - r, y + sl / 2],
+        ];
+        break;
+      case 2:
+        points = [
+          [x + sl - sw, y + sl / 2 + r],
+          [x + sl, y + sl - r],
+          [x + sl, y + sl + sl - r],
+          [x + sl - sw, y + sl + sl - r],
+          [x + sl - sw - r, y + sl],
+        ];
+        break;
+      case 3:
+        points = [
+          [x + r, y + sl + sl - sw],
+          [x + sl - r, y + sl + sl - sw],
+          [x + sl, y + sl + sl - sw + r],
+          [x + sl - r, y + sl + sl],
+          [x + r, y + sl + sl],
+          [x, y + sl + sl - sw + r]
+        ];
+        break;
+      case 4:
+        points = [
+          [x + sw, y + sl / 2 + r],
+          [x + sw + r, y + sl],
+          [x + sw, y + sl + sl - r],
+          [x, y + sl + sl - r],
+          [x, y + sl - r],
+        ];
+        break;
+      case 5:
+        points = [
+          [x + sw, y + r],
+          [x + sw + r, y + sl / 2],
+          [x + sw, y + sl - r],
+          [x, y + sl - r],
+          [x, y + r],
+        ];
+        break;
+      case 6:
+        points = [
+          [x + r, y + sl - sw / 2],
+          [x + sl - r, y + sl - sw / 2],
+          [x + sl, y + sl - sw / 2 + r],
+          [x + sl - r, y + sl + sw / 2],
+          [x + r, y + sl + sw / 2],
+          [x, y + sl - sw / 2 + r]
+        ];
+        break;
+    }
+
+    cctx.beginPath();
+    cctx.moveTo(points[0][0], points[0][1]);
+    for (let i = 1; i < points.length; i++) {
+      cctx.lineTo(points[i][0], points[i][1]);
+    }
+    cctx.closePath();
+    cctx.fill();
+    cctx.restore();
+  }
+
+  function prerender() {
+    const theme = themes[currentTheme];
+
+    for (let d = 0; d < 10; d++) {
+      const cache = createOffscreenCanvas(digitWidth, digitHeight);
+      const cctx = cache.getContext('2d');
+      const segs = getDigitSegments(d);
+      const px = (digitWidth - segmentLength) / 2;
+      const py = (digitHeight - segmentLength * 2) / 2;
+
+      for (let i = 0; i < 7; i++) {
+        if (segs[i]) {
+          drawSegmentToContext(cctx, px, py, i, 1, theme);
+        } else {
+          drawSegmentToContext(cctx, px, py, i, 0.08, theme);
+        }
+      }
+      digitCache[d] = cache;
+    }
+
+    const colonW = colonSize * 2;
+    const colonH = segmentLength * 2;
+
+    colonCache.on = createOffscreenCanvas(colonW, colonH);
+    let cctx = colonCache.on.getContext('2d');
+    cctx.save();
+    cctx.fillStyle = theme.color;
+    cctx.shadowColor = theme.glow;
+    cctx.shadowBlur = 15;
+    const r = colonSize;
+    cctx.beginPath();
+    cctx.arc(colonW / 2, segmentLength - r * 2, r, 0, Math.PI * 2);
+    cctx.fill();
+    cctx.beginPath();
+    cctx.arc(colonW / 2, segmentLength + r * 2, r, 0, Math.PI * 2);
+    cctx.fill();
+    cctx.restore();
+
+    colonCache.off = createOffscreenCanvas(colonW, colonH);
+    cctx = colonCache.off.getContext('2d');
+    cctx.save();
+    cctx.globalAlpha = 0.3;
+    cctx.fillStyle = theme.color;
+    cctx.shadowColor = theme.glow;
+    cctx.shadowBlur = 15;
+    cctx.beginPath();
+    cctx.arc(colonW / 2, segmentLength - r * 2, r, 0, Math.PI * 2);
+    cctx.fill();
+    cctx.beginPath();
+    cctx.arc(colonW / 2, segmentLength + r * 2, r, 0, Math.PI * 2);
+    cctx.fill();
+    cctx.restore();
+  }
+
+  function drawCachedDigit(x, y, digit, alpha) {
+    const cache = digitCache[digit];
+    if (!cache) return;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.drawImage(cache, x, y);
+    ctx.restore();
+  }
+
+  function drawCachedColon(x, y, blink) {
+    const cache = blink ? colonCache.on : colonCache.off;
+    if (!cache) return;
+    const drawX = x - cache.width / 2;
+    const drawY = y + digitHeight * 0.25;
+    ctx.drawImage(cache, drawX, drawY);
+  }
+
+  function relayout() {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    canvas.width = w;
+    canvas.height = h;
+
+    const scale = Math.min(w / 1200, h / 500);
+    digitWidth = Math.floor(120 * scale);
+    digitHeight = Math.floor(200 * scale);
+    segmentLength = Math.floor(70 * scale);
+    segmentWidth = Math.floor(18 * scale);
+    gap = Math.floor(25 * scale);
+    colonSize = Math.floor(14 * scale);
+
+    dateText.style.fontSize = Math.floor(32 * scale) + 'px';
+
+    prerender();
+  }
+
+  function getTimeDigits() {
+    const now = new Date();
+    const h = now.getHours().toString().padStart(2, '0');
+    const m = now.getMinutes().toString().padStart(2, '0');
+    const s = now.getSeconds().toString().padStart(2, '0');
+    return {
+      h1: parseInt(h[0]), h2: parseInt(h[1]),
+      m1: parseInt(m[0]), m2: parseInt(m[1]),
+      s1: parseInt(s[0]), s2: parseInt(s[1]),
+      str: h + m + s,
+      ms: now.getMilliseconds()
+    };
+  }
+
+  function getDateStr() {
+    const now = new Date();
+    const weekDays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+    const y = now.getFullYear();
+    const m = (now.getMonth() + 1).toString().padStart(2, '0');
+    const d = now.getDate().toString().padStart(2, '0');
+    return `${y} 年 ${m} 月 ${d} 日  ${weekDays[now.getDay()]}`;
+  }
+
+  function updateThemeColors() {
+    const theme = themes[currentTheme];
+    document.body.style.background = theme.bg;
+    dateText.style.color = theme.color;
+  }
+
+  function animateDigit(key, from, to) {
+    animatingDigits[key] = {
+      from: from,
+      to: to,
+      progress: 0,
+      duration: 300
+    };
+  }
+
+  function updateAnimations(deltaTime) {
+    for (const key in animatingDigits) {
+      const anim = animatingDigits[key];
+      const step = Math.min(deltaTime / anim.duration, 0.1);
+      anim.progress = Math.min(anim.progress + step, 1);
+      if (anim.progress >= 1) {
+        displayTime[key] = anim.to;
+        delete animatingDigits[key];
+      }
+    }
+  }
+
+  function easeOutCubic(t) {
+    return 1 - Math.pow(1 - t, 3);
+  }
+
+  function draw(now) {
+    const deltaTime = lastFrameTime ? now - lastFrameTime : 16;
+    lastFrameTime = now;
+
+    const timeData = getTimeDigits();
+
+    if (timeData.str !== lastTime) {
+      const keys = ['h1', 'h2', 'm1', 'm2', 's1', 's2'];
+      keys.forEach(key => {
+        if (timeData[key] !== displayTime[key] && !animatingDigits[key]) {
+          animateDigit(key, displayTime[key], timeData[key]);
+        }
+      });
+      lastTime = timeData.str;
+    }
+
+    updateAnimations(deltaTime);
+
+    ctx.fillStyle = themes[currentTheme].bg;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    const totalWidth = digitWidth * 6 + gap * 2 + colonSize * 2;
+    const startX = (canvas.width - totalWidth) / 2;
+    const startY = (canvas.height - digitHeight) / 2 - 30;
+
+    const blink = Math.floor(now / 500) % 2 === 0;
+
+    const drawPositions = [
+      { key: 'h1', x: startX },
+      { key: 'h2', x: startX + digitWidth + gap / 2 },
+      { key: 'm1', x: startX + digitWidth * 2 + gap * 2 + colonSize * 2 },
+      { key: 'm2', x: startX + digitWidth * 3 + gap * 2.5 + colonSize * 2 },
+      { key: 's1', x: startX + digitWidth * 4 + gap * 4 + colonSize * 4 },
+      { key: 's2', x: startX + digitWidth * 5 + gap * 4.5 + colonSize * 4 }
+    ];
+
+    drawPositions.forEach(pos => {
+      const anim = animatingDigits[pos.key];
+      if (anim) {
+        const t = easeOutCubic(anim.progress);
+        const slideOffset = (1 - t) * digitHeight * 0.25;
+
+        drawCachedDigit(pos.x, startY + slideOffset, anim.from, 1 - t);
+        drawCachedDigit(pos.x, startY - (digitHeight * 0.25 - slideOffset), anim.to, t);
+      } else {
+        drawCachedDigit(pos.x, startY, displayTime[pos.key], 1);
+      }
+    });
+
+    drawCachedColon(startX + digitWidth * 2 + gap * 1.5 + colonSize, startY, blink);
+    drawCachedColon(startX + digitWidth * 4 + gap * 3.5 + colonSize * 3, startY, blink);
+
+    dateText.textContent = getDateStr();
+
+    requestAnimationFrame(draw);
+  }
+
+  function switchTheme() {
+    currentTheme = (currentTheme + 1) % themes.length;
+    updateThemeColors();
+    prerender();
+    themeHint.textContent = themes[currentTheme].name.toUpperCase();
+    themeHint.classList.add('show');
+    setTimeout(() => themeHint.classList.remove('show'), 1500);
+  }
+
+  function init() {
+    relayout();
+    updateThemeColors();
+
+    const timeData = getTimeDigits();
+    displayTime = {
+      h1: timeData.h1, h2: timeData.h2,
+      m1: timeData.m1, m2: timeData.m2,
+      s1: timeData.s1, s2: timeData.s2
+    };
+    lastTime = timeData.str;
+
+    window.addEventListener('resize', () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        relayout();
+      }, 100);
+    });
+
+    document.addEventListener('click', switchTheme);
+    document.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      switchTheme();
+    });
+
+    let cursorTimeout;
+    document.addEventListener('mousemove', () => {
+      document.body.style.cursor = 'default';
+      clearTimeout(cursorTimeout);
+      cursorTimeout = setTimeout(() => {
+        document.body.style.cursor = 'none';
+      }, 2000);
+    });
+
+    requestAnimationFrame(draw);
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>
